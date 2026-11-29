@@ -1072,15 +1072,15 @@
                             <div class="metric-grid" style="margin-bottom: 1.5rem;">
                                 <div class="metric-tile">
                                     <p class="metric-tag">Total del año</p>
-                                    <p class="metric-num">$${this.formatM(totalYear)}</p>
+                                    <p class="metric-num" style="font-size: 22px;">${this.formatFullCOP(totalYear)}</p>
                                 </div>
                                 <div class="metric-tile">
                                     <p class="metric-tag">Pagado</p>
-                                    <p class="metric-num highlight">$${this.formatM(paidYear)}</p>
+                                    <p class="metric-num highlight" style="font-size: 22px;">${this.formatFullCOP(paidYear)}</p>
                                 </div>
                                 <div class="metric-tile">
                                     <p class="metric-tag">Pendiente</p>
-                                    <p class="metric-num" style="color: var(--amber);">$${this.formatM(totalYear - paidYear)}</p>
+                                    <p class="metric-num" style="color: var(--amber); font-size: 22px;">${this.formatFullCOP(totalYear - paidYear)}</p>
                                 </div>
                             </div>
                             <div class="progress-group">
