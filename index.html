@@ -12,6 +12,7 @@
 
     <!-- Firebase SDK Compat v10 (Permite ejecutar en local o web sin errores de CORS) -->
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
     <style>
@@ -620,19 +621,22 @@
             messagingSenderId: "544549520469",
             appId: "1:544549520469:web:6b071d438cc37ee2a400dc"
         };
-
-        // Identificador de tu bóveda privada para enlazar tus dispositivos
-        const VAULT_ID = "camilo-retiro-vault";
         // =========================================================================
 
         class MoneyFlowApp {
             constructor() {
-                this.currentStep = 'setup';
+                this.currentStep = 'login';
                 this.investmentProfile = 'moderado';
                 this.investments = [];
                 this.charts = {};
                 this.isCloudConnected = false;
                 this.db = null;
+                this.auth = null;
+                this.docRef = null;
+                this.unsub = null;
+                this.authReady = false;
+                this.authMsg = '';
+                this.hasLocalProfile = false;
 
                 this.formData = {
                     name: 'Camilo',
@@ -649,33 +653,80 @@
                 this.render();
             }
 
+            // Convierte datos guardados por versiones anteriores con Firebase
+            convertCloud(d) {
+                if (d && d.p) {
+                    return {
+                        formData: {
+                            name: d.p.name || '',
+                            monthlyExpense: d.p.expense,
+                            yearsToRetirement: d.p.years,
+                            initialCapital: d.p.capital,
+                            expectedReturn: d.p.ret,
+                            inflation: d.p.inf,
+                            currentPatrimony: 0
+                        },
+                        investments: d.inv || []
+                    };
+                }
+                return d;
+            }
+
             initFirebase() {
                 try {
                     if (!firebase.apps.length) {
                         firebase.initializeApp(FIREBASE_CONFIG);
                     }
                     this.db = firebase.firestore();
-                    this.isCloudConnected = true;
+                    this.auth = firebase.auth();
 
-                    // ⚡ ESCUCHA EN TIEMPO REAL: Cada cambio en PC o Celular se actualiza en vivo
-                    this.db.collection('vaults').doc(VAULT_ID).onSnapshot(doc => {
-                        if (doc.exists) {
-                            const cloudData = doc.data();
-                            if (cloudData.formData) {
-                                this.formData = cloudData.formData;
-                            }
-                            if (cloudData.investments) {
-                                this.investments = cloudData.investments;
-                            }
-                            localStorage.setItem('moneyflow_profile', JSON.stringify(this.formData));
-                            localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
-                            if (this.currentStep === 'setup' && this.formData.name) {
-                                this.currentStep = 'dashboard';
+                    this.auth.onAuthStateChanged(user => {
+                        this.authReady = true;
+                        if (this.unsub) { this.unsub(); this.unsub = null; }
+
+                        if (!user) {
+                            this.docRef = null;
+                            this.isCloudConnected = false;
+                            this.currentStep = 'login';
+                            this.render();
+                            return;
+                        }
+
+                        // Bóveda privada de este usuario: solo él puede leerla y escribirla
+                        this.docRef = this.db.collection('users').doc(user.uid).collection('app').doc('main');
+
+                        // ⚡ ESCUCHA EN TIEMPO REAL: Cada cambio en PC o Celular se actualiza en vivo
+                        this.unsub = this.docRef.onSnapshot(doc => {
+                            this.isCloudConnected = true;
+                            if (doc.exists) {
+                                const cloudData = this.convertCloud(doc.data());
+                                if (cloudData.formData) {
+                                    this.formData = { ...this.formData, ...cloudData.formData };
+                                }
+                                if (cloudData.investments) {
+                                    this.investments = cloudData.investments;
+                                }
+                                localStorage.setItem('moneyflow_profile', JSON.stringify(this.formData));
+                                localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
+                                if (this.currentStep === 'login') {
+                                    this.currentStep = 'dashboard';
+                                }
+                            } else if (this.currentStep === 'login') {
+                                // Primera vez en la nube: sube lo que ya había en este dispositivo
+                                if (this.hasLocalProfile) {
+                                    this.currentStep = 'dashboard';
+                                    this.pushToCloud();
+                                } else {
+                                    this.currentStep = 'setup';
+                                }
                             }
                             this.render();
-                        }
-                    }, error => {
-                        console.warn("Aviso Firestore:", error);
+                        }, error => {
+                            console.warn("Aviso Firestore:", error);
+                            this.isCloudConnected = false;
+                            this.authMsg = 'No se pudo leer tu información: ' + error.message;
+                            this.render();
+                        });
                     });
                 } catch (e) {
                     console.error("Error iniciando Firebase:", e);
@@ -683,15 +734,51 @@
                 }
             }
 
+            async login() {
+                this.authMsg = '';
+                try {
+                    await this.auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());
+                } catch (e) {
+                    this.authMsg = e.code === 'auth/unauthorized-domain'
+                        ? 'Falta autorizar este dominio en Firebase (Authentication, Configuración, Dominios autorizados).'
+                        : 'No se pudo iniciar sesión: ' + (e.code || e.message);
+                    this.render();
+                }
+            }
+
+            logout() {
+                this.auth.signOut().then(() => {
+                    localStorage.removeItem('moneyflow_profile');
+                    localStorage.removeItem('moneyflow_investments');
+                    location.reload();
+                });
+            }
+
             loadLocalData() {
                 const saved = localStorage.getItem('moneyflow_profile');
                 const investments = localStorage.getItem('moneyflow_investments');
                 if (saved) {
                     this.formData = JSON.parse(saved);
-                    this.currentStep = 'dashboard';
+                    this.hasLocalProfile = true;
                 }
                 if (investments) {
                     this.investments = JSON.parse(investments);
+                }
+            }
+
+            async pushToCloud() {
+                if (!this.docRef) return;
+                try {
+                    await this.docRef.set({
+                        formData: this.formData,
+                        investments: this.investments,
+                        lastUpdated: new Date().toISOString()
+                    });
+                } catch (e) {
+                    console.error("Error al sincronizar en la nube:", e);
+                    this.authMsg = 'No se pudo guardar en la nube: ' + e.message;
+                    this.isCloudConnected = false;
+                    this.render();
                 }
             }
 
@@ -701,17 +788,7 @@
                 localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
 
                 // Sincronizar en la nube en tiempo real
-                if (this.db) {
-                    try {
-                        await this.db.collection('vaults').doc(VAULT_ID).set({
-                            formData: this.formData,
-                            investments: this.investments,
-                            lastUpdated: new Date().toISOString()
-                        });
-                    } catch (e) {
-                        console.error("Error al sincronizar en la nube:", e);
-                    }
-                }
+                await this.pushToCloud();
 
                 this.currentStep = 'dashboard';
                 this.render();
@@ -824,6 +901,35 @@
                 this.charts = {};
             }
 
+            renderLogin() {
+                return `
+                    <div class="app-container" style="max-width: 760px;">
+                        <div class="hud-header" style="justify-content: center; text-align: center; border: none; margin-bottom: 1rem;">
+                            <div class="brand-cluster" style="flex-direction: column;">
+                                <div class="brand-icon">⚡</div>
+                                <div>
+                                    <span class="brand-tag">MIS FINANZAS</span>
+                                    <h1 class="brand-title" style="font-size: 32px;">By Farlo</h1>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="hud-card" style="text-align: center;">
+                            <div class="card-header" style="justify-content: center;">
+                                <span class="card-title">Accede a tu bóveda</span>
+                            </div>
+                            <p style="color: var(--text-muted); font-size: 14px; line-height: 1.6; margin-bottom: 1.75rem;">
+                                Inicia sesión con Google para ver tus datos actualizados en el PC, el celular o cualquier navegador.
+                            </p>
+                            <button class="btn btn-primary" onclick="app.login();" style="width: 100%; justify-content: center; padding: 1rem;" ${this.authReady ? '' : 'disabled'}>
+                                ${this.authReady ? 'Continuar con Google →' : 'Cargando…'}
+                            </button>
+                            ${this.authMsg ? `<p style="color: var(--coral); font-size: 13px; margin-top: 1.25rem; line-height: 1.5;">${this.authMsg}</p>` : ''}
+                        </div>
+                    </div>
+                `;
+            }
+
             renderHeader() {
                 return `
                     <div class="hud-header">
@@ -907,6 +1013,9 @@
 
                             <button class="btn btn-primary" onclick="app.updateForm(); app.saveData();" style="width: 100%; justify-content: center; padding: 1rem;">
                                 Guardar & Sincronizar en Nube →
+                            </button>
+                            <button class="btn btn-glass" onclick="app.logout();" style="width: 100%; justify-content: center; margin-top: 0.75rem;">
+                                Cerrar sesión
                             </button>
                         </div>
                     </div>
@@ -1378,6 +1487,7 @@
             render() {
                 const app = document.getElementById('app');
                 switch(this.currentStep) {
+                    case 'login': app.innerHTML = this.renderLogin(); break;
                     case 'setup': app.innerHTML = this.renderSetup(); break;
                     case 'dashboard': app.innerHTML = this.renderDashboard(); break;
                     case 'investments': app.innerHTML = this.renderInvestments(); break;
