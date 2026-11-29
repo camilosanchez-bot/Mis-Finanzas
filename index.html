@@ -597,6 +597,34 @@
             gap: 1.75rem;
         }
 
+        .vortex-box.link { cursor: pointer; }
+        .vortex-box.link:hover { transform: translateY(-3px); border-color: var(--border-glow); background: rgba(20, 30, 48, 0.8); }
+        .vortex-link { display: inline-block; margin-top: 0.9rem; font-size: 12px; font-family: var(--font-mono); color: var(--cyan-primary); }
+
+        .month-chips { display: flex; gap: 0.5rem; overflow-x: auto; padding-bottom: 0.5rem; margin-bottom: 1.75rem; }
+        .month-chip {
+            flex: 1; min-width: 64px; padding: 0.65rem 0.8rem; border-radius: 10px;
+            background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-subtle);
+            color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+            cursor: pointer; transition: all 0.25s ease; white-space: nowrap;
+        }
+        .month-chip:hover { color: var(--text-main); border-color: rgba(255, 255, 255, 0.2); }
+        .month-chip.done { color: var(--emerald); border-color: rgba(16, 185, 129, 0.35); }
+        .month-chip.active { color: var(--cyan-primary); background: rgba(0, 245, 212, 0.08); border-color: rgba(0, 245, 212, 0.4); box-shadow: 0 0 15px rgba(0, 245, 212, 0.15); }
+
+        .exp-row { display: flex; align-items: center; gap: 1rem; padding: 1rem 0.25rem; border-bottom: 1px solid rgba(255, 255, 255, 0.05); cursor: pointer; }
+        .exp-row:last-child { border-bottom: none; }
+        .exp-check {
+            width: 24px; height: 24px; flex-shrink: 0; border-radius: 7px; border: 1.5px solid var(--border-glow);
+            display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800; color: #041014;
+        }
+        .exp-row.done .exp-check { background: var(--cyan-primary); box-shadow: 0 0 12px var(--cyan-glow); }
+        .exp-name { flex: 1; font-size: 14px; font-weight: 600; }
+        .exp-amt { font-family: var(--font-mono); font-size: 14px; font-weight: 700; color: var(--cyan-primary); }
+        .exp-row.done .exp-name, .exp-row.done .exp-amt { text-decoration: line-through; color: var(--text-dim); }
+        .cfg-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.9rem 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); flex-wrap: wrap; }
+        .cfg-row:last-child { border-bottom: none; }
+
         @media (max-width: 992px) { .grid-2col { grid-template-columns: 1fr; } }
         @media (max-width: 640px) {
             .app-container { padding: 1.25rem 1rem; }
@@ -623,6 +651,8 @@
         };
         // =========================================================================
 
+        const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+
         class MoneyFlowApp {
             constructor() {
                 this.currentStep = 'login';
@@ -637,6 +667,10 @@
                 this.authReady = false;
                 this.authMsg = '';
                 this.hasLocalProfile = false;
+                this.fundFilter = null;
+                this.expenses = {};
+                this.expYear = new Date().getFullYear();
+                this.expMonth = new Date().getMonth() + 1;
 
                 this.formData = {
                     name: 'Camilo',
@@ -645,7 +679,8 @@
                     initialCapital: 5000000,
                     expectedReturn: 8,
                     inflation: 4,
-                    currentPatrimony: 0
+                    currentPatrimony: 0,
+                    imprevistosTarget: 4000000
                 };
 
                 this.loadLocalData();
@@ -706,8 +741,12 @@
                                 if (cloudData.investments) {
                                     this.investments = cloudData.investments;
                                 }
+                                if (cloudData.expenses) {
+                                    this.expenses = cloudData.expenses;
+                                }
                                 localStorage.setItem('moneyflow_profile', JSON.stringify(this.formData));
                                 localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
+                                localStorage.setItem('moneyflow_expenses', JSON.stringify(this.expenses));
                                 if (this.currentStep === 'login') {
                                     this.currentStep = 'dashboard';
                                 }
@@ -750,6 +789,7 @@
                 this.auth.signOut().then(() => {
                     localStorage.removeItem('moneyflow_profile');
                     localStorage.removeItem('moneyflow_investments');
+                    localStorage.removeItem('moneyflow_expenses');
                     location.reload();
                 });
             }
@@ -764,6 +804,10 @@
                 if (investments) {
                     this.investments = JSON.parse(investments);
                 }
+                const exps = localStorage.getItem('moneyflow_expenses');
+                if (exps) {
+                    this.expenses = JSON.parse(exps);
+                }
             }
 
             async pushToCloud() {
@@ -772,6 +816,7 @@
                     await this.docRef.set({
                         formData: this.formData,
                         investments: this.investments,
+                        expenses: this.expenses,
                         lastUpdated: new Date().toISOString()
                     });
                 } catch (e) {
@@ -786,6 +831,7 @@
                 // Guardar en almacenamiento local
                 localStorage.setItem('moneyflow_profile', JSON.stringify(this.formData));
                 localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
+                localStorage.setItem('moneyflow_expenses', JSON.stringify(this.expenses));
 
                 // Sincronizar en la nube en tiempo real
                 await this.pushToCloud();
@@ -836,7 +882,7 @@
             getVortexFunds() {
                 const gn = this.calculateGoldenNumber();
                 return {
-                    imprevistos: Math.round(gn * 0.05),
+                    imprevistos: Math.round(this.formData.imprevistosTarget || 4000000),
                     oxigeno: Math.round(this.formData.monthlyExpense * 6),
                     retiro: Math.round(gn * 0.90)
                 };
@@ -892,6 +938,7 @@
                 this.formData.currentPatrimony = parseInt(document.getElementById('patrimony').value) || 0;
                 this.formData.expectedReturn = parseFloat(document.getElementById('return').value) || 0;
                 this.formData.inflation = parseFloat(document.getElementById('inflation').value) || 0;
+                this.formData.imprevistosTarget = parseInt(document.getElementById('imprev').value) || 4000000;
             }
 
             destroyCharts() {
@@ -899,6 +946,193 @@
                     if (c && typeof c.destroy === 'function') c.destroy();
                 });
                 this.charts = {};
+            }
+
+            esc(s) {
+                return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+            }
+
+            openFund(f) {
+                this.fundFilter = f;
+                this.currentStep = 'investments';
+                this.render();
+                window.scrollTo(0, 0);
+            }
+
+            setFundFilter(f) {
+                this.fundFilter = f;
+                this.render();
+            }
+
+            yearItems() { return this.expenses[this.expYear] || []; }
+            setExpYear(y) { this.expYear = y; this.render(); }
+            setExpMonth(m) { this.expMonth = m; this.render(); }
+
+            async saveExpenses() {
+                localStorage.setItem('moneyflow_expenses', JSON.stringify(this.expenses));
+                this.render();
+                await this.pushToCloud();
+            }
+
+            addExpense() {
+                const name = document.getElementById('exp-name').value.trim();
+                const amount = parseInt(document.getElementById('exp-amount').value);
+                const freq = document.getElementById('exp-freq').value;
+                if (!name || !(amount > 0)) return;
+                const months = freq === 'all' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [parseInt(freq)];
+                const list = this.yearItems().slice();
+                list.push({ id: Date.now(), name, amount, months, paid: {} });
+                this.expenses[this.expYear] = list;
+                this.saveExpenses();
+            }
+
+            toggleExpense(id, m) {
+                const it = this.yearItems().find(x => x.id === id);
+                if (!it) return;
+                it.paid = it.paid || {};
+                it.paid[m] = !it.paid[m];
+                this.saveExpenses();
+            }
+
+            editExpense(id) {
+                const it = this.yearItems().find(x => x.id === id);
+                if (!it) return;
+                const n = parseInt(prompt('Nuevo monto para "' + it.name + '" (COP):', it.amount));
+                if (n > 0) { it.amount = n; this.saveExpenses(); }
+            }
+
+            deleteExpense(id) {
+                if (!confirm('¿Eliminar este gasto de ' + this.expYear + '?')) return;
+                this.expenses[this.expYear] = this.yearItems().filter(x => x.id !== id);
+                this.saveExpenses();
+            }
+
+            copyExpensesToNextYear() {
+                const next = this.expYear + 1;
+                const src = this.yearItems();
+                if (!src.length) return;
+                if ((this.expenses[next] || []).length && !confirm(next + ' ya tiene gastos. ¿Reemplazarlos por los de ' + this.expYear + '?')) return;
+                this.expenses[next] = src.map((it, i) => ({ id: Date.now() + i, name: it.name, amount: it.amount, months: it.months.slice(), paid: {} }));
+                this.expYear = next;
+                this.saveExpenses();
+            }
+
+            renderGastos() {
+                const y = this.expYear, m = this.expMonth, items = this.yearItems();
+                const isPaid = (it, mo) => !!(it.paid && it.paid[mo]);
+                const totalYear = items.reduce((s, it) => s + it.amount * it.months.length, 0);
+                const paidYear = items.reduce((s, it) => s + it.amount * it.months.filter(mo => isPaid(it, mo)).length, 0);
+                const pctYear = totalYear ? Math.round(paidYear / totalYear * 100) : 0;
+                const monthItems = items.filter(it => it.months.includes(m));
+                const monthTotal = monthItems.reduce((s, it) => s + it.amount, 0);
+                const monthPaid = monthItems.filter(it => isPaid(it, m)).reduce((s, it) => s + it.amount, 0);
+                const monthPct = monthTotal ? Math.round(monthPaid / monthTotal * 100) : 0;
+
+                const chips = MESES.map((name, i) => {
+                    const mo = i + 1;
+                    const its = items.filter(it => it.months.includes(mo));
+                    const done = its.length > 0 && its.every(it => isPaid(it, mo));
+                    return `<button class="month-chip ${mo === m ? 'active' : ''} ${done ? 'done' : ''}" onclick="app.setExpMonth(${mo})">${name.slice(0, 3)}${done ? ' ✓' : ''}</button>`;
+                }).join('');
+
+                const monthRows = monthItems.length ? monthItems.map(it => `
+                    <div class="exp-row ${isPaid(it, m) ? 'done' : ''}" onclick="app.toggleExpense(${it.id}, ${m})">
+                        <div class="exp-check">${isPaid(it, m) ? '✓' : ''}</div>
+                        <div class="exp-name">${this.esc(it.name)}</div>
+                        <div class="exp-amt">${this.formatFullCOP(it.amount)}</div>
+                    </div>`).join('') : `
+                    <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
+                        <p style="font-size: 15px;">No hay gastos configurados para ${MESES[m - 1]}.</p>
+                    </div>`;
+
+                const cfgRows = items.length ? items.map(it => `
+                    <div class="cfg-row">
+                        <div style="flex: 1; min-width: 160px;">
+                            <div style="font-weight: 600; font-size: 14px;">${this.esc(it.name)}</div>
+                            <div style="font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);">${it.months.length === 12 ? 'Todos los meses' : MESES[it.months[0] - 1]} · ${this.formatFullCOP(it.amount)}</div>
+                        </div>
+                        <button class="btn btn-glass" style="padding: 0.4rem 0.8rem; font-size: 12px;" onclick="app.editExpense(${it.id})">Editar monto</button>
+                        <button class="btn btn-danger-glass" onclick="app.deleteExpense(${it.id})">Eliminar</button>
+                    </div>`).join('') : `
+                    <p style="color: var(--text-muted); font-size: 14px;">Aún no has configurado gastos para ${y}. Agrega el primero arriba.</p>`;
+
+                return `
+                    <div class="app-container">
+                        ${this.renderHeader()}
+
+                        <div class="hud-card">
+                            <div class="card-header">
+                                <span class="card-title">Gastos del Año</span>
+                                <div style="display: flex; align-items: center; gap: 0.75rem;">
+                                    <button class="btn btn-glass" style="padding: 0.4rem 0.9rem;" onclick="app.setExpYear(${y - 1})">←</button>
+                                    <span style="font-family: var(--font-mono); font-size: 20px; font-weight: 700;">${y}</span>
+                                    <button class="btn btn-glass" style="padding: 0.4rem 0.9rem;" onclick="app.setExpYear(${y + 1})">→</button>
+                                </div>
+                            </div>
+                            <div class="metric-grid" style="margin-bottom: 1.5rem;">
+                                <div class="metric-tile">
+                                    <p class="metric-tag">Total del año</p>
+                                    <p class="metric-num">$${this.formatM(totalYear)}</p>
+                                </div>
+                                <div class="metric-tile">
+                                    <p class="metric-tag">Pagado</p>
+                                    <p class="metric-num highlight">$${this.formatM(paidYear)}</p>
+                                </div>
+                                <div class="metric-tile">
+                                    <p class="metric-tag">Pendiente</p>
+                                    <p class="metric-num" style="color: var(--amber);">$${this.formatM(totalYear - paidYear)}</p>
+                                </div>
+                            </div>
+                            <div class="progress-group">
+                                <div class="progress-meta">
+                                    <span class="progress-name">Avance del año</span>
+                                    <span class="progress-numbers"><span class="progress-pct">${pctYear}%</span></span>
+                                </div>
+                                <div class="progress-track" style="height: 12px;">
+                                    <div class="progress-fill" style="width: ${pctYear}%; background: linear-gradient(90deg, #10b981, var(--cyan-primary));"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="month-chips">${chips}</div>
+
+                        <div class="hud-card">
+                            <div class="card-header">
+                                <span class="card-title">${MESES[m - 1]} ${y}</span>
+                                <span style="font-family: var(--font-mono); font-weight: 700; color: var(--cyan-primary); font-size: 13px;">
+                                    ${this.formatFullCOP(monthPaid)} / ${this.formatFullCOP(monthTotal)} · ${monthPct}%
+                                </span>
+                            </div>
+                            ${monthRows}
+                        </div>
+
+                        <div class="hud-card">
+                            <div class="card-header">
+                                <span class="card-title">Configurar gastos de ${y}</span>
+                                ${items.length ? `<button class="btn btn-glass" style="padding: 0.4rem 0.9rem; font-size: 12px;" onclick="app.copyExpensesToNextYear()">Copiar a ${y + 1}</button>` : ''}
+                            </div>
+                            <div class="form-grid-hud">
+                                <div class="field-box">
+                                    <label>Concepto</label>
+                                    <input type="text" id="exp-name" placeholder="Ej: Arriendo, Internet, Seguro">
+                                </div>
+                                <div class="field-box">
+                                    <label>Monto (COP)</label>
+                                    <input type="number" id="exp-amount" placeholder="1200000">
+                                </div>
+                                <div class="field-box">
+                                    <label>Aplica en</label>
+                                    <select id="exp-freq">
+                                        <option value="all">Todos los meses</option>
+                                        ${MESES.map((n, i) => `<option value="${i + 1}">Solo en ${n}</option>`).join('')}
+                                    </select>
+                                </div>
+                            </div>
+                            <button class="btn btn-primary" onclick="app.addExpense();">➕ Agregar gasto</button>
+                            <div style="margin-top: 1.75rem;">${cfgRows}</div>
+                        </div>
+                    </div>
+                `;
             }
 
             renderLogin() {
@@ -955,9 +1189,10 @@
 
                     <div class="hud-nav">
                         <button class="nav-tab ${this.currentStep === 'dashboard' ? 'active' : ''}" onclick="app.currentStep = 'dashboard'; app.render();">Resumen General</button>
-                        <button class="nav-tab ${this.currentStep === 'investments' ? 'active' : ''}" onclick="app.currentStep = 'investments'; app.render();">Cartera Activa</button>
+                        <button class="nav-tab ${this.currentStep === 'investments' ? 'active' : ''}" onclick="app.fundFilter = null; app.currentStep = 'investments'; app.render();">Cartera Activa</button>
                         <button class="nav-tab ${this.currentStep === 'proyecciones' ? 'active' : ''}" onclick="app.currentStep = 'proyecciones'; app.render();">Gráfico Proyección</button>
                         <button class="nav-tab ${this.currentStep === 'palancas' ? 'active' : ''}" onclick="app.currentStep = 'palancas'; app.render();">Estrategia & Palancas</button>
+                        <button class="nav-tab ${this.currentStep === 'gastos' ? 'active' : ''}" onclick="app.currentStep = 'gastos'; app.render();">Gastos del Año</button>
                     </div>
                 `;
             }
@@ -1008,6 +1243,10 @@
                                 <div class="field-box">
                                     <label>Inflación Esperada (%)</label>
                                     <input type="number" id="inflation" value="${this.formData.inflation}" min="0" max="25" step="0.5">
+                                </div>
+                                <div class="field-box">
+                                    <label>Meta Fondo de Imprevistos (COP)</label>
+                                    <input type="number" id="imprev" value="${this.formData.imprevistosTarget || 4000000}">
                                 </div>
                             </div>
 
@@ -1140,20 +1379,23 @@
                         </div>
 
                         <div class="vortex-grid">
-                            <div class="vortex-box emergency">
+                            <div class="vortex-box emergency link" onclick="app.openFund('imprevistos')">
                                 <p class="vortex-head">🚨 Fondo Imprevistos</p>
                                 <p class="vortex-val" style="color: var(--coral);">$${this.formatM(imprevInvested)}</p>
                                 <p class="vortex-sub">Meta Requerida: $${this.formatM(vortex.imprevistos)}</p>
+                                <span class="vortex-link">Ver aportes →</span>
                             </div>
-                            <div class="vortex-box oxygen">
+                            <div class="vortex-box oxygen link" onclick="app.openFund('oxigeno')">
                                 <p class="vortex-head">💨 Fondo Oxígeno</p>
                                 <p class="vortex-val" style="color: var(--amber);">$${this.formatM(oxyInvested)}</p>
                                 <p class="vortex-sub">Meta Requerida: $${this.formatM(vortex.oxigeno)}</p>
+                                <span class="vortex-link">Ver aportes →</span>
                             </div>
-                            <div class="vortex-box retirement">
+                            <div class="vortex-box retirement link" onclick="app.openFund('retiro')">
                                 <p class="vortex-head">🎯 Fondo Retiro</p>
                                 <p class="vortex-val" style="color: var(--cyan-primary);">$${this.formatM(retireInvested)}</p>
                                 <p class="vortex-sub">Meta Requerida: $${this.formatM(vortex.retiro)}</p>
+                                <span class="vortex-link">Ver aportes →</span>
                             </div>
                         </div>
                     </div>
@@ -1161,7 +1403,32 @@
             }
 
             renderInvestments() {
-                const total = this.getTotalInvested();
+                const f = this.fundFilter;
+                const list = f ? this.investments.filter(i => i.fund === f) : this.investments;
+                const total = list.reduce((s, i) => s + i.amount, 0);
+                const names = { imprevistos: '🚨 Imprevistos', oxigeno: '💨 Oxígeno', retiro: '🎯 Retiro' };
+                const colors = { imprevistos: 'var(--coral)', oxigeno: 'var(--amber)', retiro: 'var(--cyan-primary)' };
+                const target = f ? this.getVortexFunds()[f] : 0;
+                const pct = f ? this.getProgressPercent(total, target) : 0;
+                const chipsHtml = `
+                    <div class="profile-switch-wrap" style="max-width: 100%; overflow-x: auto;">
+                        <button class="profile-btn ${!f ? 'active' : ''}" onclick="app.setFundFilter(null)">Todos</button>
+                        <button class="profile-btn ${f === 'imprevistos' ? 'active' : ''}" onclick="app.setFundFilter('imprevistos')">🚨 Imprevistos</button>
+                        <button class="profile-btn ${f === 'oxigeno' ? 'active' : ''}" onclick="app.setFundFilter('oxigeno')">💨 Oxígeno</button>
+                        <button class="profile-btn ${f === 'retiro' ? 'active' : ''}" onclick="app.setFundFilter('retiro')">🎯 Retiro</button>
+                    </div>`;
+                const progressHtml = f ? `
+                    <div class="progress-group" style="margin-bottom: 1.75rem;">
+                        <div class="progress-meta">
+                            <span class="progress-name">Avance del fondo</span>
+                            <span class="progress-numbers">$${this.formatM(total)} / $${this.formatM(target)}
+                                <span class="progress-pct" style="color: ${colors[f]};">${pct}%</span>
+                            </span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill" style="width: ${pct}%; background: ${colors[f]};"></div>
+                        </div>
+                    </div>` : '';
 
                 return `
                     <div class="app-container">
@@ -1188,9 +1455,9 @@
                                     <label>Fondo Destino</label>
                                     <select id="inv-fund">
                                         <option value="">Selecciona Fondo</option>
-                                        <option value="imprevistos">🚨 Imprevistos</option>
-                                        <option value="oxigeno">💨 Oxígeno</option>
-                                        <option value="retiro">🎯 Retiro</option>
+                                        <option value="imprevistos" ${f === 'imprevistos' ? 'selected' : ''}>🚨 Imprevistos</option>
+                                        <option value="oxigeno" ${f === 'oxigeno' ? 'selected' : ''}>💨 Oxígeno</option>
+                                        <option value="retiro" ${f === 'retiro' ? 'selected' : ''}>🎯 Retiro</option>
                                     </select>
                                 </div>
                                 <div class="field-box">
@@ -1209,13 +1476,15 @@
 
                         <div class="hud-card">
                             <div class="card-header">
-                                <span class="card-title">Libro de Operaciones</span>
+                                <span class="card-title">Libro de Operaciones${f ? ' · ' + names[f] : ''}</span>
                                 <span style="font-family: var(--font-mono); font-weight: 700; color: var(--cyan-primary);">
                                     Total: ${this.formatFullCOP(total)}
                                 </span>
                             </div>
 
-                            ${this.investments.length > 0 ? `
+                            ${chipsHtml}
+                            ${progressHtml}
+                            ${list.length > 0 ? `
                                 <div class="ledger-table-wrap">
                                     <table class="ledger-table">
                                         <thead>
@@ -1230,7 +1499,7 @@
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            ${this.investments.map(inv => `
+                                            ${list.map(inv => `
                                                 <tr>
                                                     <td style="font-family: var(--font-mono);">${inv.date}</td>
                                                     <td style="font-weight: 600;">${inv.entity}</td>
@@ -1252,7 +1521,7 @@
                                 </div>
                             ` : `
                                 <div style="text-align: center; padding: 3rem; color: var(--text-muted);">
-                                    <p style="font-size: 16px;">No hay registros en la cartera aún.</p>
+                                    <p style="font-size: 16px;">${f ? 'Aún no hay aportes en este fondo.' : 'No hay registros en la cartera aún.'}</p>
                                 </div>
                             `}
                         </div>
@@ -1493,6 +1762,7 @@
                     case 'investments': app.innerHTML = this.renderInvestments(); break;
                     case 'proyecciones': app.innerHTML = this.renderProyecciones(); break;
                     case 'palancas': app.innerHTML = this.renderPalancas(); break;
+                    case 'gastos': app.innerHTML = this.renderGastos(); break;
                     default: app.innerHTML = this.renderDashboard();
                 }
                 this.initCharts();
