@@ -898,6 +898,30 @@
                 return this.investments.reduce((sum, inv) => sum + inv.amount, 0);
             }
 
+            // Crecimiento estimado de un aporte: interés compuesto a la tasa E.A. desde su fecha hasta hoy
+            growthOf(inv) {
+                const r = (inv.rate || 0) / 100;
+                if (!r) return 0;
+                const days = (Date.now() - new Date(inv.date + 'T00:00:00').getTime()) / 86400000;
+                if (!(days > 0)) return 0;
+                return inv.amount * (Math.pow(1 + r, days / 365) - 1);
+            }
+
+            getTotalGrowth() {
+                return this.investments.reduce((sum, inv) => sum + this.growthOf(inv), 0);
+            }
+
+            async editRate(id) {
+                const inv = this.investments.find(i => i.id === id);
+                if (!inv) return;
+                const v = prompt('Rendimiento anual E.A. (%) para "' + inv.entity + '":', inv.rate || 0);
+                if (v === null) return;
+                inv.rate = Math.max(0, parseFloat(v) || 0);
+                localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
+                this.render();
+                await this.pushToCloud();
+            }
+
             getProgressPercent(current, target) {
                 if (!target || target === 0) return 0;
                 return Math.min(Math.round((current / target) * 100), 100);
@@ -910,6 +934,7 @@
                 const fund = document.getElementById('inv-fund').value;
                 const amount = parseInt(document.getElementById('inv-amount').value);
                 const notes = document.getElementById('inv-notes').value;
+                const rate = parseFloat(document.getElementById('inv-rate').value) || 0;
 
                 if (date && entity && amount > 0 && fund) {
                     this.investments.push({
@@ -919,7 +944,8 @@
                         bank,
                         fund,
                         amount,
-                        notes
+                        notes,
+                        rate
                     });
                     this.saveData();
                 }
@@ -1265,6 +1291,8 @@
                 const gn = this.calculateGoldenNumber();
                 const vortex = this.getVortexFunds();
                 const invested = this.getTotalInvested();
+                const growth = this.getTotalGrowth();
+                const grand = invested + growth;
 
                 const imprevInvested = this.getInvestedAmount('imprevistos');
                 const oxyInvested = this.getInvestedAmount('oxigeno');
@@ -1290,7 +1318,7 @@
                             </p>
                         </div>
 
-                        <div class="metric-grid">
+                        <div class="metric-grid" style="margin-bottom: 1.25rem;">
                             <div class="metric-tile">
                                 <p class="metric-tag">Horizonte</p>
                                 <p class="metric-num">${this.formData.yearsToRetirement} <span style="font-size: 16px; color: var(--text-muted);">años</span></p>
@@ -1306,6 +1334,19 @@
                             <div class="metric-tile">
                                 <p class="metric-tag">Progreso Global</p>
                                 <p class="metric-num highlight">${totalProgress}%</p>
+                            </div>
+                        </div>
+
+                        <div class="metric-grid">
+                            <div class="metric-tile">
+                                <p class="metric-tag">Rendimientos Generados</p>
+                                <p class="metric-num highlight">${this.formatFullCOP(growth)}</p>
+                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 0.4rem; font-family: var(--font-mono);">${invested ? (growth / invested * 100).toFixed(2) : '0.00'}% sobre lo invertido</p>
+                            </div>
+                            <div class="metric-tile">
+                                <p class="metric-tag">Total General (Invertido + Rendimientos)</p>
+                                <p class="metric-num highlight">${this.formatFullCOP(grand)}</p>
+                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 0.4rem; font-family: var(--font-mono);">${this.formatFullCOP(invested)} + ${this.formatFullCOP(growth)}</p>
                             </div>
                         </div>
 
@@ -1465,6 +1506,10 @@
                                     <input type="number" id="inv-amount" placeholder="500000">
                                 </div>
                                 <div class="field-box">
+                                    <label>Rendimiento anual E.A. (%)</label>
+                                    <input type="number" id="inv-rate" placeholder="Ej: 10" min="0" step="0.1">
+                                </div>
+                                <div class="field-box">
                                     <label>Notas / Transacción</label>
                                     <input type="text" id="inv-notes" placeholder="ID de comprobante">
                                 </div>
@@ -1494,6 +1539,7 @@
                                                 <th>Plataforma</th>
                                                 <th>Fondo</th>
                                                 <th>Monto</th>
+                                                <th>Rendimiento</th>
                                                 <th>Notas</th>
                                                 <th style="text-align: right;">Acción</th>
                                             </tr>
@@ -1510,8 +1556,10 @@
                                                         </span>
                                                     </td>
                                                     <td style="font-family: var(--font-mono); font-weight: 700; color: var(--cyan-primary);">${this.formatFullCOP(inv.amount)}</td>
+                                                    <td style="font-family: var(--font-mono); font-size: 12px; color: var(--text-muted);">${inv.rate ? `<span style="color: var(--emerald); font-weight: 700;">+${this.formatFullCOP(this.growthOf(inv))}</span><br>${inv.rate}% E.A.` : '-'}</td>
                                                     <td style="color: var(--text-muted); font-size: 12px;">${inv.notes || '-'}</td>
                                                     <td style="text-align: right;">
+                                                        <button class="btn btn-glass" style="padding: 0.4rem 0.8rem; font-size: 12px; margin-right: 0.4rem;" onclick="app.editRate(${inv.id});">% Rend.</button>
                                                         <button class="btn btn-danger-glass" onclick="app.deleteInvestment(${inv.id});">Eliminar</button>
                                                     </td>
                                                 </tr>
