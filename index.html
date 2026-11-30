@@ -668,6 +668,10 @@
                 this.authMsg = '';
                 this.hasLocalProfile = false;
                 this.fundFilter = null;
+                this.trm = 0;
+                this.trmTime = null;
+                this.trmError = false;
+                this.trmFetchedAt = 0;
                 this.expenses = {};
                 this.expYear = new Date().getFullYear();
                 this.expMonth = new Date().getMonth() + 1;
@@ -684,8 +688,13 @@
                 };
 
                 this.loadLocalData();
+                this.loadTrmCache();
                 this.initFirebase();
                 this.render();
+                this.fetchTrm();
+                document.addEventListener('visibilitychange', () => {
+                    if (!document.hidden && Date.now() - this.trmFetchedAt > 3600000) this.fetchTrm();
+                });
             }
 
             // Convierte datos guardados por versiones anteriores con Firebase
@@ -890,21 +899,205 @@
 
             getInvestedAmount(fundType) {
                 return this.investments
-                    .filter(inv => inv.fund === fundType)
-                    .reduce((sum, inv) => sum + inv.amount, 0);
+                    .filter(inv => inv.fund === fundType && !inv.sold)
+                    .reduce((sum, inv) => sum + this.cop(inv), 0);
             }
 
             getTotalInvested() {
-                return this.investments.reduce((sum, inv) => sum + inv.amount, 0);
+                return this.investments.filter(inv => !inv.sold).reduce((sum, inv) => sum + this.cop(inv), 0);
+            }
+
+            // ---------- Rendimiento variable y ventas ----------
+            // Convierte texto escrito a mano (formato colombiano o con punto decimal) en número
+            parseNum(v) {
+                let t = String(v == null ? '' : v).trim().replace(/\s/g, '').replace(/^\$/, '');
+                if (!t) return NaN;
+                const dots = (t.match(/\./g) || []).length, commas = (t.match(/,/g) || []).length;
+                if (dots && commas) {
+                    const decimal = t.lastIndexOf('.') > t.lastIndexOf(',') ? '.' : ',';
+                    const thousands = decimal === '.' ? ',' : '.';
+                    t = t.split(thousands).join('').replace(decimal, '.');
+                } else if (dots > 1) {
+                    t = t.replace(/\./g, '');
+                } else if (commas > 1) {
+                    t = t.replace(/,/g, '');
+                } else if (commas === 1) {
+                    t = t.replace(',', '.');
+                } else if (dots === 1 && /^[1-9]\d{0,2}\.\d{3}$/.test(t)) {
+                    t = t.replace('.', '');
+                }
+                return parseFloat(t);
+            }
+
+            async saveInvestmentsOnly() {
+                localStorage.setItem('moneyflow_investments', JSON.stringify(this.investments));
+                this.render();
+                await this.pushToCloud();
+            }
+
+            onKindChange() {
+                const v = document.getElementById('inv-kind').value === 'variable';
+                document.getElementById('rate-box').style.display = v ? 'none' : '';
+                document.getElementById('cv-box').style.display = v ? '' : 'none';
+            }
+
+            async editValue(id) {
+                const inv = this.investments.find(i => i.id === id);
+                if (!inv) return;
+                const cur = inv.currency === 'USD' ? 'USD' : 'COP';
+                const v = prompt('¿Cuánto vale hoy "' + inv.entity + '" en tu plataforma? (en ' + cur + ', solo el número)', typeof inv.currentValue === 'number' ? inv.currentValue : inv.amount);
+                if (v === null) return;
+                const n = this.parseNum(v);
+                if (!(n >= 0)) return;
+                inv.currentValue = n;
+                inv.valueDate = new Date().toISOString().slice(0, 10);
+                await this.saveInvestmentsOnly();
+            }
+
+            async sellInvestment(id) {
+                const inv = this.investments.find(i => i.id === id);
+                if (!inv) return;
+                const cur = inv.currency === 'USD' ? 'USD' : 'COP';
+                const d = prompt('Fecha de la venta (AAAA-MM-DD):', new Date().toISOString().slice(0, 10));
+                if (d === null) return;
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(d.trim())) { alert('La fecha debe tener el formato AAAA-MM-DD, por ejemplo 2026-12-15.'); return; }
+                const def = typeof inv.currentValue === 'number' ? inv.currentValue : inv.amount;
+                const v = prompt('¿Cuánto recibiste por la venta de "' + inv.entity + '"? (en ' + cur + ', solo el número)', def);
+                if (v === null) return;
+                const n = this.parseNum(v);
+                if (!(n >= 0)) return;
+                inv.sold = { date: d.trim(), amount: n, trm: inv.currency === 'USD' ? (this.trm || 0) : 0 };
+                await this.saveInvestmentsOnly();
+            }
+
+            async undoSale(id) {
+                const inv = this.investments.find(i => i.id === id);
+                if (!inv || !confirm('¿Deshacer la venta de "' + inv.entity + '"? Volverá a contarse como inversión activa.')) return;
+                delete inv.sold;
+                await this.saveInvestmentsOnly();
+            }
+
+            rowActions(inv) {
+                const b = (label, fn, danger) => `<button class="btn ${danger ? 'btn-danger-glass' : 'btn-glass'}" style="padding: 0.4rem 0.8rem; font-size: 12px;" onclick="app.${fn}(${inv.id});">${label}</button>`;
+                const btns = [];
+                if (inv.sold) {
+                    btns.push(b('Deshacer venta', 'undoSale'));
+                } else {
+                    btns.push(inv.kind === 'variable' ? b('Valor actual', 'editValue') : b('% Rend.', 'editRate'));
+                    btns.push(b('Vender', 'sellInvestment'));
+                }
+                btns.push(b('Eliminar', 'deleteInvestment', true));
+                return `<div style="display: flex; gap: 0.4rem; justify-content: flex-end; flex-wrap: wrap;">${btns.join('')}</div>`;
+            }
+
+            rendCell(inv) {
+                const pos = n => `<span style="color: ${n >= 0 ? 'var(--emerald)' : 'var(--coral)'}; font-weight: 700;">${n >= 0 ? '+' : '-'}${this.formatFullCOP(Math.abs(n))}</span>`;
+                if (inv.sold) {
+                    return `${pos(this.realizedOf(inv))}<br>Vendido ${inv.sold.date}<br>(realizado)`;
+                }
+                if (inv.kind === 'variable') {
+                    if (typeof inv.currentValue !== 'number') return 'Variable<br>sin valor actual';
+                    const pct = inv.amount ? ((inv.currentValue - inv.amount) / inv.amount * 100).toFixed(2) : '0.00';
+                    const cur = inv.currency === 'USD' ? this.formatUSD(inv.currentValue) : this.formatFullCOP(inv.currentValue);
+                    return `${pos(this.growthOf(inv))}<br>Vale ${cur} (${pct}%)${inv.valueDate ? '<br>al ' + inv.valueDate : ''}`;
+                }
+                return inv.rate ? `${pos(this.growthOf(inv))}<br>${inv.rate}% E.A.` : '-';
+            }
+
+            // ---------- Dólares ----------
+            loadTrmCache() {
+                try {
+                    const c = JSON.parse(localStorage.getItem('moneyflow_trm') || 'null');
+                    if (c && c.rate > 0) { this.trm = c.rate; this.trmTime = c.time; }
+                } catch (e) {}
+            }
+
+            async fetchTrm() {
+                try {
+                    const r = await fetch('https://open.er-api.com/v6/latest/USD');
+                    const d = await r.json();
+                    const rate = d && d.result === 'success' && d.rates && d.rates.COP;
+                    if (!(rate > 0)) throw new Error('sin tasa');
+                    this.trm = rate;
+                    this.trmTime = d.time_last_update_unix ? d.time_last_update_unix * 1000 : Date.now();
+                    this.trmError = false;
+                    localStorage.setItem('moneyflow_trm', JSON.stringify({ rate: this.trm, time: this.trmTime }));
+                } catch (e) {
+                    this.trmError = true;
+                }
+                this.trmFetchedAt = Date.now();
+                this.afterTrm();
+            }
+
+            afterTrm() {
+                const n = document.getElementById('trm-note');
+                if (n) n.innerHTML = this.trmNoteHtml();
+                if (this.currentStep === 'dashboard') {
+                    this.render();
+                } else if (this.currentStep === 'investments') {
+                    const busy = ['inv-entity', 'inv-bank', 'inv-amount', 'inv-notes'].some(id => {
+                        const el = document.getElementById(id);
+                        return el && el.value;
+                    });
+                    if (!busy) this.render();
+                }
+            }
+
+            trmNoteHtml() {
+                const fmt = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 2 });
+                let t;
+                if (this.trm > 0) {
+                    t = '1 USD = ' + fmt.format(this.trm) + ' · ' + new Date(this.trmTime).toLocaleDateString('es-CO');
+                    if (this.trmError) t += ' (sin conexión: última tasa guardada)';
+                } else {
+                    t = 'Tasa del dólar no disponible: los aportes en USD no se están sumando';
+                }
+                return t + ' · <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener" style="color: var(--cyan-primary);">Tasas: ExchangeRate-API</a>';
+            }
+
+            cop(inv) {
+                return inv.currency === 'USD' ? inv.amount * (inv.buyTrm || this.trm || 0) : inv.amount;
+            }
+
+            formatUSD(num) {
+                return new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(num);
+            }
+
+            onCurrencyChange() {
+                const usd = document.getElementById('inv-currency').value === 'USD';
+                document.getElementById('inv-amount-label').textContent = usd ? 'Monto (USD)' : 'Monto (COP)';
+                document.getElementById('buytrm-box').style.display = usd ? '' : 'none';
+                document.getElementById('inv-amount').placeholder = usd ? '1000.50' : '500000';
             }
 
             // Crecimiento estimado de un aporte: interés compuesto a la tasa E.A. desde su fecha hasta hoy
             growthOf(inv) {
-                const r = (inv.rate || 0) / 100;
-                if (!r) return 0;
-                const days = (Date.now() - new Date(inv.date + 'T00:00:00').getTime()) / 86400000;
-                if (!(days > 0)) return 0;
-                return inv.amount * (Math.pow(1 + r, days / 365) - 1);
+                if (inv.sold) return 0;
+                const usd = inv.currency === 'USD';
+                const t = this.trm || 0;
+                let value; // valor actual en la moneda del aporte
+                if (inv.kind === 'variable') {
+                    value = typeof inv.currentValue === 'number' ? inv.currentValue : inv.amount;
+                } else {
+                    const r = (inv.rate || 0) / 100;
+                    const days = (Date.now() - new Date(inv.date + 'T00:00:00').getTime()) / 86400000;
+                    value = (r && days > 0) ? inv.amount * Math.pow(1 + r, days / 365) : inv.amount;
+                }
+                return value * (usd ? t : 1) - this.cop(inv);
+            }
+
+            // Ganancia ya realizada de un aporte vendido
+            realizedOf(inv) {
+                if (!inv.sold) return 0;
+                const usd = inv.currency === 'USD';
+                const st = inv.sold.trm || this.trm || 0;
+                const proceeds = inv.sold.amount * (usd ? st : 1);
+                const cost = inv.amount * (usd ? (inv.buyTrm || st) : 1);
+                return proceeds - cost;
+            }
+
+            getRealized() {
+                return this.investments.reduce((sum, inv) => sum + this.realizedOf(inv), 0);
             }
 
             getTotalGrowth() {
@@ -932,21 +1125,22 @@
                 const entity = document.getElementById('inv-entity').value;
                 const bank = document.getElementById('inv-bank').value;
                 const fund = document.getElementById('inv-fund').value;
-                const amount = parseInt(document.getElementById('inv-amount').value);
+                const currency = document.getElementById('inv-currency').value === 'USD' ? 'USD' : 'COP';
+                const amount = currency === 'USD' ? parseFloat(document.getElementById('inv-amount').value) : parseInt(document.getElementById('inv-amount').value);
                 const notes = document.getElementById('inv-notes').value;
-                const rate = parseFloat(document.getElementById('inv-rate').value) || 0;
+                const kind = document.getElementById('inv-kind').value === 'variable' ? 'variable' : 'fixed';
+                const rate = kind === 'fixed' ? (parseFloat(document.getElementById('inv-rate').value) || 0) : 0;
 
                 if (date && entity && amount > 0 && fund) {
-                    this.investments.push({
-                        id: Date.now(),
-                        date,
-                        entity,
-                        bank,
-                        fund,
-                        amount,
-                        notes,
-                        rate
-                    });
+                    const inv = { id: Date.now(), date, entity, bank, fund, amount, notes, rate, currency, kind };
+                    const cv = parseFloat(document.getElementById('inv-cv').value);
+                    if (kind === 'variable' && cv >= 0) {
+                        inv.currentValue = cv;
+                        inv.valueDate = new Date().toISOString().slice(0, 10);
+                    }
+                    const bt = parseFloat(document.getElementById('inv-buytrm').value);
+                    if (currency === 'USD' && bt > 0) inv.buyTrm = bt;
+                    this.investments.push(inv);
                     this.saveData();
                 }
             }
@@ -1291,7 +1485,9 @@
                 const gn = this.calculateGoldenNumber();
                 const vortex = this.getVortexFunds();
                 const invested = this.getTotalInvested();
-                const growth = this.getTotalGrowth();
+                const unrealized = this.getTotalGrowth();
+                const realized = this.getRealized();
+                const growth = unrealized + realized;
                 const grand = invested + growth;
 
                 const imprevInvested = this.getInvestedAmount('imprevistos');
@@ -1341,7 +1537,7 @@
                             <div class="metric-tile">
                                 <p class="metric-tag">Rendimientos Generados</p>
                                 <p class="metric-num highlight">${this.formatFullCOP(growth)}</p>
-                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 0.4rem; font-family: var(--font-mono);">${invested ? (growth / invested * 100).toFixed(2) : '0.00'}% sobre lo invertido</p>
+                                <p style="font-size: 12px; color: var(--text-muted); margin-top: 0.4rem; font-family: var(--font-mono);">Realizados: ${this.formatFullCOP(realized)}<br>No realizados: ${this.formatFullCOP(unrealized)}</p>
                             </div>
                             <div class="metric-tile">
                                 <p class="metric-tag">Total General (Invertido + Rendimientos)</p>
@@ -1446,7 +1642,7 @@
             renderInvestments() {
                 const f = this.fundFilter;
                 const list = f ? this.investments.filter(i => i.fund === f) : this.investments;
-                const total = list.reduce((s, i) => s + i.amount, 0);
+                const total = list.filter(i => !i.sold).reduce((s, i) => s + this.cop(i), 0);
                 const names = { imprevistos: '🚨 Imprevistos', oxigeno: '💨 Oxígeno', retiro: '🎯 Retiro' };
                 const colors = { imprevistos: 'var(--coral)', oxigeno: 'var(--amber)', retiro: 'var(--cyan-primary)' };
                 const target = f ? this.getVortexFunds()[f] : 0;
@@ -1476,8 +1672,9 @@
                         ${this.renderHeader()}
 
                         <div class="hud-card">
-                            <div class="card-header">
+                            <div class="card-header" style="flex-wrap: wrap; gap: 0.5rem;">
                                 <span class="card-title">Nueva Transacción / Aporte</span>
+                                <span id="trm-note" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">${this.trmNoteHtml()}</span>
                             </div>
                             <div class="form-grid-hud">
                                 <div class="field-box">
@@ -1502,12 +1699,34 @@
                                     </select>
                                 </div>
                                 <div class="field-box">
-                                    <label>Monto (COP)</label>
-                                    <input type="number" id="inv-amount" placeholder="500000">
+                                    <label>Moneda</label>
+                                    <select id="inv-currency" onchange="app.onCurrencyChange()">
+                                        <option value="COP">COP · Pesos</option>
+                                        <option value="USD">USD · Dólares</option>
+                                    </select>
                                 </div>
                                 <div class="field-box">
+                                    <label id="inv-amount-label">Monto (COP)</label>
+                                    <input type="number" id="inv-amount" placeholder="500000" step="any">
+                                </div>
+                                <div class="field-box" id="buytrm-box" style="display: none;">
+                                    <label>TRM de compra (opcional)</label>
+                                    <input type="number" id="inv-buytrm" placeholder="Ej: 3900" step="any">
+                                </div>
+                                <div class="field-box">
+                                    <label>Tipo de rendimiento</label>
+                                    <select id="inv-kind" onchange="app.onKindChange()">
+                                        <option value="fixed">Tasa fija (CDT, cuenta)</option>
+                                        <option value="variable">Variable (ETF, acciones, dólares)</option>
+                                    </select>
+                                </div>
+                                <div class="field-box" id="rate-box">
                                     <label>Rendimiento anual E.A. (%)</label>
                                     <input type="number" id="inv-rate" placeholder="Ej: 10" min="0" step="0.1">
+                                </div>
+                                <div class="field-box" id="cv-box" style="display: none;">
+                                    <label>Valor actual (opcional)</label>
+                                    <input type="number" id="inv-cv" placeholder="Lo que vale hoy" step="any">
                                 </div>
                                 <div class="field-box">
                                     <label>Notas / Transacción</label>
@@ -1546,7 +1765,7 @@
                                         </thead>
                                         <tbody>
                                             ${list.map(inv => `
-                                                <tr>
+                                                <tr ${inv.sold ? 'style="opacity: 0.6;"' : ''}>
                                                     <td style="font-family: var(--font-mono);">${inv.date}</td>
                                                     <td style="font-weight: 600;">${inv.entity}</td>
                                                     <td style="color: var(--text-muted);">${inv.bank}</td>
@@ -1555,12 +1774,11 @@
                                                             ${inv.fund === 'imprevistos' ? '🚨 Imprevistos' : (inv.fund === 'oxigeno' ? '💨 Oxígeno' : '🎯 Retiro')}
                                                         </span>
                                                     </td>
-                                                    <td style="font-family: var(--font-mono); font-weight: 700; color: var(--cyan-primary);">${this.formatFullCOP(inv.amount)}</td>
-                                                    <td style="font-family: var(--font-mono); font-size: 12px; color: var(--text-muted);">${inv.rate ? `<span style="color: var(--emerald); font-weight: 700;">+${this.formatFullCOP(this.growthOf(inv))}</span><br>${inv.rate}% E.A.` : '-'}</td>
+                                                    <td style="font-family: var(--font-mono); font-weight: 700; color: var(--cyan-primary);">${inv.currency === 'USD' ? `${this.formatUSD(inv.amount)}<br><span style="font-size: 11px; font-weight: 500; color: var(--text-muted);">≈ ${this.formatFullCOP(this.cop(inv))}${inv.buyTrm ? ' (TRM de compra)' : ''}</span>` : this.formatFullCOP(inv.amount)}</td>
+                                                    <td style="font-family: var(--font-mono); font-size: 12px; color: var(--text-muted);">${this.rendCell(inv)}</td>
                                                     <td style="color: var(--text-muted); font-size: 12px;">${inv.notes || '-'}</td>
                                                     <td style="text-align: right;">
-                                                        <button class="btn btn-glass" style="padding: 0.4rem 0.8rem; font-size: 12px; margin-right: 0.4rem;" onclick="app.editRate(${inv.id});">% Rend.</button>
-                                                        <button class="btn btn-danger-glass" onclick="app.deleteInvestment(${inv.id});">Eliminar</button>
+                                                        ${this.rowActions(inv)}
                                                     </td>
                                                 </tr>
                                             `).join('')}
