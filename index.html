@@ -1194,28 +1194,89 @@
                 await this.pushToCloud();
             }
 
+            findExpense(id) {
+                for (const list of Object.values(this.expenses)) {
+                    const it = (list || []).find(x => x.id === id);
+                    if (it) return it;
+                }
+                return null;
+            }
+
+            onFreqChange() {
+                const annual = document.getElementById('exp-freq').value === 'annual';
+                document.getElementById('exp-paymonth-box').style.display = annual ? '' : 'none';
+                document.getElementById('exp-saven-box').style.display = annual ? '' : 'none';
+            }
+
+            // Meses (año y mes) en los que se ahorra para un pago único anual: los N meses anteriores al pago
+            installments(it, iy) {
+                const auto = it.payMonth > 1 ? it.payMonth - 1 : 12;
+                const n = Math.min(12, Math.max(1, it.saveMonths || auto));
+                const out = [];
+                let y = iy, m = it.payMonth;
+                for (let i = 0; i < n; i++) {
+                    m--;
+                    if (m < 1) { m = 12; y--; }
+                    out.unshift({ y, m });
+                }
+                return out;
+            }
+
+            installmentAmount(it, iy) {
+                return Math.ceil(it.amount / this.installments(it, iy).length);
+            }
+
+            // Filas de un mes: gastos normales, cuotas de ahorro de pagos únicos y el pago del año (cubierto con ahorro)
+            rowsFor(y, m) {
+                const rows = [];
+                for (const [yk, list] of Object.entries(this.expenses)) {
+                    const iy = parseInt(yk);
+                    for (const it of (list || [])) {
+                        if (it.kind === 'annual') {
+                            if (this.installments(it, iy).some(x => x.y === y && x.m === m)) {
+                                rows.push({ it, type: 'save', amount: this.installmentAmount(it, iy), key: 's' + y + '-' + m });
+                            }
+                            if (iy === y && it.payMonth === m) {
+                                rows.push({ it, type: 'pay', amount: it.amount, key: 'pay' });
+                            }
+                        } else if (iy === y && it.months.includes(m)) {
+                            rows.push({ it, type: 'normal', amount: it.amount, key: String(m) });
+                        }
+                    }
+                }
+                return rows;
+            }
+
             addExpense() {
                 const name = document.getElementById('exp-name').value.trim();
                 const amount = parseInt(document.getElementById('exp-amount').value);
                 const freq = document.getElementById('exp-freq').value;
                 if (!name || !(amount > 0)) return;
-                const months = freq === 'all' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [parseInt(freq)];
+                let item;
+                if (freq === 'annual') {
+                    const pm = parseInt(document.getElementById('exp-paymonth').value) || 1;
+                    const n = parseInt(document.getElementById('exp-saven').value);
+                    item = { id: Date.now(), name, amount, kind: 'annual', payMonth: pm, saveMonths: (n >= 1 && n <= 12) ? n : (pm > 1 ? pm - 1 : 12), months: [pm], paid: {} };
+                } else {
+                    const months = freq === 'all' ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] : [parseInt(freq)];
+                    item = { id: Date.now(), name, amount, months, paid: {} };
+                }
                 const list = this.yearItems().slice();
-                list.push({ id: Date.now(), name, amount, months, paid: {} });
+                list.push(item);
                 this.expenses[this.expYear] = list;
                 this.saveExpenses();
             }
 
-            toggleExpense(id, m) {
-                const it = this.yearItems().find(x => x.id === id);
+            toggleExpense(id, key) {
+                const it = this.findExpense(id);
                 if (!it) return;
                 it.paid = it.paid || {};
-                it.paid[m] = !it.paid[m];
+                it.paid[key] = !it.paid[key];
                 this.saveExpenses();
             }
 
             editExpense(id) {
-                const it = this.yearItems().find(x => x.id === id);
+                const it = this.findExpense(id);
                 if (!it) return;
                 const n = parseInt(prompt('Nuevo monto para "' + it.name + '" (COP):', it.amount));
                 if (n > 0) { it.amount = n; this.saveExpenses(); }
@@ -1232,48 +1293,70 @@
                 const src = this.yearItems();
                 if (!src.length) return;
                 if ((this.expenses[next] || []).length && !confirm(next + ' ya tiene gastos. ¿Reemplazarlos por los de ' + this.expYear + '?')) return;
-                this.expenses[next] = src.map((it, i) => ({ id: Date.now() + i, name: it.name, amount: it.amount, months: it.months.slice(), paid: {} }));
+                this.expenses[next] = src.map((it, i) => ({ ...it, id: Date.now() + i, months: it.months.slice(), paid: {} }));
                 this.expYear = next;
                 this.saveExpenses();
             }
 
             renderGastos() {
                 const y = this.expYear, m = this.expMonth, items = this.yearItems();
-                const isPaid = (it, mo) => !!(it.paid && it.paid[mo]);
-                const totalYear = items.reduce((s, it) => s + it.amount * it.months.length, 0);
-                const paidYear = items.reduce((s, it) => s + it.amount * it.months.filter(mo => isPaid(it, mo)).length, 0);
+                const isPaid = r => !!(r.it.paid && r.it.paid[r.key]);
+                const counted = rows => rows.filter(r => r.type !== 'pay');
+
+                let totalYear = 0, paidYear = 0;
+                for (let mo = 1; mo <= 12; mo++) {
+                    counted(this.rowsFor(y, mo)).forEach(r => { totalYear += r.amount; if (isPaid(r)) paidYear += r.amount; });
+                }
                 const pctYear = totalYear ? Math.round(paidYear / totalYear * 100) : 0;
-                const monthItems = items.filter(it => it.months.includes(m));
-                const monthTotal = monthItems.reduce((s, it) => s + it.amount, 0);
-                const monthPaid = monthItems.filter(it => isPaid(it, m)).reduce((s, it) => s + it.amount, 0);
+
+                const monthRowsAll = this.rowsFor(y, m);
+                const monthCounted = counted(monthRowsAll);
+                const monthTotal = monthCounted.reduce((s, r) => s + r.amount, 0);
+                const monthPaid = monthCounted.filter(isPaid).reduce((s, r) => s + r.amount, 0);
                 const monthPct = monthTotal ? Math.round(monthPaid / monthTotal * 100) : 0;
 
                 const chips = MESES.map((name, i) => {
                     const mo = i + 1;
-                    const its = items.filter(it => it.months.includes(mo));
-                    const done = its.length > 0 && its.every(it => isPaid(it, mo));
+                    const rs = this.rowsFor(y, mo);
+                    const done = rs.length > 0 && rs.every(isPaid);
                     return `<button class="month-chip ${mo === m ? 'active' : ''} ${done ? 'done' : ''}" onclick="app.setExpMonth(${mo})">${name.slice(0, 3)}${done ? ' ✓' : ''}</button>`;
                 }).join('');
 
-                const monthRows = monthItems.length ? monthItems.map(it => `
-                    <div class="exp-row ${isPaid(it, m) ? 'done' : ''}" onclick="app.toggleExpense(${it.id}, ${m})">
-                        <div class="exp-check">${isPaid(it, m) ? '✓' : ''}</div>
-                        <div class="exp-name">${this.esc(it.name)}</div>
-                        <div class="exp-amt">${this.formatFullCOP(it.amount)}</div>
-                    </div>`).join('') : `
+                const monthRows = monthRowsAll.length ? monthRowsAll.map(r => {
+                    const paid = isPaid(r);
+                    let tag = '';
+                    if (r.type === 'save') tag = ' <span class="badge-fund oxigeno" style="margin-left: 0.5rem;">Ahorro</span>';
+                    if (r.type === 'pay') tag = ' <span class="badge-fund retiro" style="margin-left: 0.5rem;">Pago anual</span><div style="font-size: 11px; font-weight: 400; color: var(--text-muted); margin-top: 0.25rem;">Se paga con lo que ahorraste · no suma al total del mes</div>';
+                    return `
+                    <div class="exp-row ${paid ? 'done' : ''}" onclick="app.toggleExpense(${r.it.id}, '${r.key}')">
+                        <div class="exp-check">${paid ? '✓' : ''}</div>
+                        <div class="exp-name">${this.esc(r.it.name)}${tag}</div>
+                        <div class="exp-amt">${this.formatFullCOP(r.amount)}</div>
+                    </div>`;
+                }).join('') : `
                     <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
                         <p style="font-size: 15px;">No hay gastos configurados para ${MESES[m - 1]}.</p>
                     </div>`;
 
-                const cfgRows = items.length ? items.map(it => `
+                const cfgRows = items.length ? items.map(it => {
+                    let detail;
+                    if (it.kind === 'annual') {
+                        const ins = this.installments(it, y);
+                        const f = ins[0], l = ins[ins.length - 1];
+                        detail = `Pago único en ${MESES[it.payMonth - 1]} · ${this.formatFullCOP(it.amount)} · ahorro ${this.formatFullCOP(this.installmentAmount(it, y))} × ${ins.length} meses (${MESES[f.m - 1].slice(0, 3)} ${f.y} a ${MESES[l.m - 1].slice(0, 3)} ${l.y})`;
+                    } else {
+                        detail = `${it.months.length === 12 ? 'Todos los meses' : MESES[it.months[0] - 1]} · ${this.formatFullCOP(it.amount)}`;
+                    }
+                    return `
                     <div class="cfg-row">
                         <div style="flex: 1; min-width: 160px;">
                             <div style="font-weight: 600; font-size: 14px;">${this.esc(it.name)}</div>
-                            <div style="font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);">${it.months.length === 12 ? 'Todos los meses' : MESES[it.months[0] - 1]} · ${this.formatFullCOP(it.amount)}</div>
+                            <div style="font-size: 12px; color: var(--text-muted); font-family: var(--font-mono);">${detail}</div>
                         </div>
                         <button class="btn btn-glass" style="padding: 0.4rem 0.8rem; font-size: 12px;" onclick="app.editExpense(${it.id})">Editar monto</button>
                         <button class="btn btn-danger-glass" onclick="app.deleteExpense(${it.id})">Eliminar</button>
-                    </div>`).join('') : `
+                    </div>`;
+                }).join('') : `
                     <p style="color: var(--text-muted); font-size: 14px;">Aún no has configurado gastos para ${y}. Agrega el primero arriba.</p>`;
 
                 return `
@@ -1334,7 +1417,7 @@
                             <div class="form-grid-hud">
                                 <div class="field-box">
                                     <label>Concepto</label>
-                                    <input type="text" id="exp-name" placeholder="Ej: Arriendo, Internet, Seguro">
+                                    <input type="text" id="exp-name" placeholder="Ej: Arriendo, Internet, SOAT">
                                 </div>
                                 <div class="field-box">
                                     <label>Monto (COP)</label>
@@ -1342,10 +1425,21 @@
                                 </div>
                                 <div class="field-box">
                                     <label>Aplica en</label>
-                                    <select id="exp-freq">
+                                    <select id="exp-freq" onchange="app.onFreqChange()">
                                         <option value="all">Todos los meses</option>
+                                        <option value="annual">Pago único anual (ahorrar antes)</option>
                                         ${MESES.map((n, i) => `<option value="${i + 1}">Solo en ${n}</option>`).join('')}
                                     </select>
+                                </div>
+                                <div class="field-box" id="exp-paymonth-box" style="display: none;">
+                                    <label>Mes del pago</label>
+                                    <select id="exp-paymonth">
+                                        ${MESES.map((n, i) => `<option value="${i + 1}">${n}</option>`).join('')}
+                                    </select>
+                                </div>
+                                <div class="field-box" id="exp-saven-box" style="display: none;">
+                                    <label>Ahorrar en los últimos (meses)</label>
+                                    <input type="number" id="exp-saven" min="1" max="12" placeholder="Auto: todos los meses antes del pago">
                                 </div>
                             </div>
                             <button class="btn btn-primary" onclick="app.addExpense();">➕ Agregar gasto</button>
